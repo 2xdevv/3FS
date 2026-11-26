@@ -1465,6 +1465,9 @@ void hf3fs_open(fuse_req_t req, fuse_ino_t fino, struct fuse_file_info *fi) {
           ? 1
           : 0;
 
+  // a read-only open has nothing to flush, so let the kernel skip the FLUSH round trip on every close()
+  fi->noflush = (fi->flags & O_ACCMODE) == O_RDONLY;
+
   XLOGF(DBG, "{}opened in o direct mode", fi->flags & O_DIRECT ? "" : "not ");
   fi->fh = (uintptr_t)(new FileHandle{ptr, (bool)(fi->flags & O_DIRECT), session});
   fuse_reply_open(req, fi);
@@ -1736,7 +1739,6 @@ void hf3fs_flush(fuse_req_t req, fuse_ino_t fino, struct fuse_file_info *fi) {
 
 void hf3fs_release(fuse_req_t req, fuse_ino_t fino, struct fuse_file_info *fi) {
   auto ino = real_ino(fino);
-  d.dirtyInodes.lock()->erase(ino);
 
   XLOGF(OP_LOG_LEVEL, "hf3fs_release(ino={}, pid={})", ino, fuse_req_ctx(req)->pid);
   record("release", fuse_req_ctx(req)->uid);
