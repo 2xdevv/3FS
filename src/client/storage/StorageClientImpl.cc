@@ -5,8 +5,14 @@
 #include <folly/experimental/coro/Collect.h>
 #include <folly/experimental/coro/Sleep.h>
 #include <folly/experimental/symbolizer/Symbolizer.h>
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <random>
+#include <string>
+#include <unordered_map>
 
 #include "TargetSelection.h"
 #include "common/logging/LogHelper.h"
@@ -1939,48 +1945,95 @@ CoTryTask<void> StorageClientImpl::sendWriteRequestsSequentially(
     co_return makeError(nodeInfo.error().code());
   }
 
+  // Independent I/Os in this node batch are issued concurrently instead of one at a
+  // time. I/Os that touch the same chunk keep their relative order; different chunks
+  // run in parallel, bounded by HF3FS_WRITE_FANOUT (default 8).
+  static const size_t writeFanout = [] {
+    size_t fanout = 8;
+    if (const char *env = std::getenv("HF3FS_WRITE_FANOUT")) {
+      char *end = nullptr;
+      auto parsed = std::strtoul(env, &end, 10);
+      if (end != env && parsed > 0 && parsed <= 64) {
+        fanout = static_cast<size_t>(parsed);
+      }
+    }
+    return fanout;
+  }();
+
   status_code_t firstError = StatusCode::kOK;
-  size_t totalDataLen = 0;
-  size_t totalNumChunksUpdated = 0;
+  std::atomic<size_t> totalDataLen{0};
+  std::atomic<size_t> totalNumChunksUpdated{0};
+  std::mutex errorMutex;
   auto startTime = hf3fs::SteadyClock::now();
 
-  for (auto &writeIO : writeIOs) {
-    co_await sendWriteRequest(requestCtx, writeIO, *nodeInfo, userInfo, options);
-
-    XLOGF_IF(DFATAL,
-             writeIO->statusCode() == StorageClientCode::kDuplicateUpdate,
-             "[BUG] Operation {} {} has an unexpected status code: {}, routing target: {}",
-             fmt::ptr(writeIO),
-             writeIO->requestId,
-             writeIO->statusCode(),
-             writeIO->routingTarget);
-
-    if (writeIO->statusCode() == StatusCode::kOK) {
-      XLOGF_IF(INFO,
-               requestCtx.retryCount > 0,
-               "Write IO {} with id {} done, #{} retry, routing target: {}, chunk id: {}",
-               fmt::ptr(writeIO),
-               writeIO->requestId,
-               requestCtx.retryCount,
-               writeIO->routingTarget,
-               writeIO->chunkId);
-      totalDataLen += writeIO->resultLen();
-      totalNumChunksUpdated += writeIO->numProcessedChunks();
-      releaseChannelsForOp(chanAllocator_, writeIO);
-    } else {
-      firstError = writeIO->statusCode();
-      break;
-    }
+  // Group by chunk id so that two I/Os to the same chunk keep their order.
+  std::vector<std::vector<WriteIO *>> groups;
+  std::unordered_map<std::string, size_t> groupIndex;
+  for (auto *writeIO : writeIOs) {
+    auto [it, inserted] = groupIndex.try_emplace(writeIO->chunkId.data(), groups.size());
+    if (inserted) groups.emplace_back();
+    groups[it->second].push_back(writeIO);
   }
 
+  auto sendGroup = [&](const std::vector<WriteIO *> &group) -> folly::coro::Task<void> {
+    for (auto *writeIO : group) {
+      {
+        std::lock_guard<std::mutex> lock(errorMutex);
+        if (firstError != StatusCode::kOK) co_return;
+      }
+
+      co_await sendWriteRequest(requestCtx, writeIO, *nodeInfo, userInfo, options);
+
+      XLOGF_IF(DFATAL,
+               writeIO->statusCode() == StorageClientCode::kDuplicateUpdate,
+               "[BUG] Operation {} {} has an unexpected status code: {}, routing target: {}",
+               fmt::ptr(writeIO),
+               writeIO->requestId,
+               writeIO->statusCode(),
+               writeIO->routingTarget);
+
+      if (writeIO->statusCode() == StatusCode::kOK) {
+        XLOGF_IF(INFO,
+                 requestCtx.retryCount > 0,
+                 "Write IO {} with id {} done, #{} retry, routing target: {}, chunk id: {}",
+                 fmt::ptr(writeIO),
+                 writeIO->requestId,
+                 requestCtx.retryCount,
+                 writeIO->routingTarget,
+                 writeIO->chunkId);
+        totalDataLen.fetch_add(writeIO->resultLen(), std::memory_order_relaxed);
+        totalNumChunksUpdated.fetch_add(writeIO->numProcessedChunks(), std::memory_order_relaxed);
+        releaseChannelsForOp(chanAllocator_, writeIO);
+      } else {
+        std::lock_guard<std::mutex> lock(errorMutex);
+        if (firstError == StatusCode::kOK) firstError = writeIO->statusCode();
+        co_return;
+      }
+    }
+  };
+
+  for (size_t begin = 0; begin < groups.size(); begin += writeFanout) {
+    auto end = std::min(begin + writeFanout, groups.size());
+    std::vector<folly::coro::Task<void>> tasks;
+    tasks.reserve(end - begin);
+    for (auto i = begin; i < end; ++i) {
+      tasks.push_back(sendGroup(groups[i]));
+    }
+    co_await folly::coro::collectAllRange(std::move(tasks));
+    if (firstError != StatusCode::kOK) break;
+  }
+
+  size_t totalDataLenValue = totalDataLen.load(std::memory_order_relaxed);
+  size_t totalNumChunksUpdatedValue = totalNumChunksUpdated.load(std::memory_order_relaxed);
+
   Duration elapsedTime(hf3fs::SteadyClock::now() - startTime);
-  double bytesPerSec = requestCtx.computeBandwidth(totalDataLen, elapsedTime);
+  double bytesPerSec = requestCtx.computeBandwidth(totalDataLenValue, elapsedTime);
   if (bytesPerSec > 0.0) request_bw.addSample(bytesPerSec, requestCtx.requestTagSet);
 
-  data_payload_bytes.addSample(totalDataLen, requestCtx.requestTagSet);
-  data_payload_bytes_per_user.addSample(totalDataLen, requestCtx.userTagSet);
-  num_processed_chunks.addSample(totalNumChunksUpdated, requestCtx.requestTagSet);
-  num_processed_chunks_per_user.addSample(totalNumChunksUpdated, requestCtx.userTagSet);
+  data_payload_bytes.addSample(totalDataLenValue, requestCtx.requestTagSet);
+  data_payload_bytes_per_user.addSample(totalDataLenValue, requestCtx.userTagSet);
+  num_processed_chunks.addSample(totalNumChunksUpdatedValue, requestCtx.requestTagSet);
+  num_processed_chunks_per_user.addSample(totalNumChunksUpdatedValue, requestCtx.userTagSet);
 
   if (firstError == StatusCode::kOK) {
     co_return Void{};
