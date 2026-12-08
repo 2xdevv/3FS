@@ -52,11 +52,26 @@ Result<Void> StorageTargets::init(CPUExecutorGroup &executor) {
   std::vector<folly::coro::TaskWithExecutor<Result<rust::Box<chunk_engine::Engine>>>> tasks;
   for (auto &path : targetPaths_) {
     auto engine_path = path / "engine";
+    auto meta_path = engine_path / "meta";
+    if (!config_.engine_meta_path().empty()) {
+      meta_path = config_.engine_meta_path() / std::to_string(pathToDiskIndex_[path]);
+      boost::system::error_code ec;
+      boost::filesystem::create_directories(meta_path, ec);
+      if (ec) {
+        auto msg = fmt::format("create engine meta path {} failed: {}", meta_path.string(), ec.message());
+        XLOG(ERR, msg);
+        return makeError(StorageCode::kStorageStatFailed, std::move(msg));
+      }
+    }
     bool create = !boost::filesystem::exists(engine_path);
     create |= config_.create_engine_path();
-    tasks.push_back(folly::coro::co_invoke([engine_path, create]() -> CoTryTask<rust::Box<chunk_engine::Engine>> {
+    tasks.push_back(folly::coro::co_invoke([engine_path, meta_path, create]() -> CoTryTask<rust::Box<chunk_engine::Engine>> {
                       std::string error;
-                      auto engine = chunk_engine::create(engine_path.c_str(), create, sizeof(ChainId), error);
+                      auto engine = chunk_engine::create(engine_path.c_str(),
+                                                         meta_path.c_str(),
+                                                         create,
+                                                         sizeof(ChainId),
+                                                         error);
                       if (!error.empty()) {
                         co_return makeError(StorageCode::kStorageStatFailed, std::move(error));
                       }

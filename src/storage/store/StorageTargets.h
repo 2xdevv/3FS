@@ -27,6 +27,13 @@ class StorageTargets {
     CONFIG_HOT_UPDATED_ITEM(space_info_cache_timeout, 5_s);
     CONFIG_HOT_UPDATED_ITEM(allow_disk_without_uuid, false);
     CONFIG_HOT_UPDATED_ITEM(create_engine_path, true);
+    // Optional directory for the chunk engine metadata RocksDB. Empty keeps the
+    // historical layout <target_path>/engine/meta. When set, each target path uses
+    // the numbered subdirectory <engine_meta_path>/<disk index>. The metadata store
+    // fsyncs twice per chunk update; on a data device saturated by chunk writes
+    // those fsyncs cost a large fraction of write throughput, so put this on a
+    // device that does not carry the chunk data.
+    CONFIG_ITEM(engine_meta_path, Path{});
     CONFIG_OBJ(storage_target, StorageTarget::Config);
   };
 

@@ -455,6 +455,11 @@ create_engine_path = true
 space_info_cache_timeout = '5s'
 target_num_per_path = 0
 target_paths = []
+# Optional: directory for the chunk-engine metadata RocksDB (default
+# <target_path>/engine/meta). The metadata store fsyncs twice per chunk update;
+# placing it on a device that does not carry the chunk data avoids competing
+# with the data writes. Each target path uses <engine_meta_path>/<disk index>.
+# engine_meta_path = "/storage/meta"
 
 [server.targets.storage_target]
 force_persist = true

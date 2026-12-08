@@ -7,13 +7,20 @@ use std::sync::Arc;
 use crate::*;
 pub use ::cxx::CxxString;
 
-fn create(path: &str, create: bool, prefix_len: usize, error: Pin<&mut CxxString>) -> *mut Engine {
+fn create(
+    path: &str,
+    meta_path: &str,
+    create: bool,
+    prefix_len: usize,
+    error: Pin<&mut CxxString>,
+) -> *mut Engine {
     let config = EngineConfig {
         path: PathBuf::from(path),
         create,
         prefix_len,
     };
-    match Engine::open(&config) {
+    let meta_path = (!meta_path.is_empty()).then(|| PathBuf::from(meta_path));
+    match Engine::open_with_meta_path(&config, meta_path) {
         Ok(engine) => Box::into_raw(Box::new(engine)),
         Err(e) => {
             error.push_str(&e.to_string());
@@ -458,6 +465,7 @@ pub mod ffi {
         type Engine;
         fn create(
             path: &str,
+            meta_path: &str,
             create: bool,
             prefix_len: usize,
             error: Pin<&mut CxxString>,

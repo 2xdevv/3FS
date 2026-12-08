@@ -29,9 +29,18 @@ pub struct Engine {
 
 impl Engine {
     pub fn open(config: &EngineConfig) -> Result<Self> {
+        Self::open_with_meta_path(config, None)
+    }
+
+    /// Open the engine with the metadata RocksDB placed at `meta_path` when given,
+    /// or at `<engine path>/meta` otherwise. The metadata store performs two synced
+    /// writes per chunk update; on a data device saturated by chunk writes those
+    /// fsyncs are a large fraction of write throughput, so deployments can put the
+    /// metadata on a separate device.
+    pub fn open_with_meta_path(config: &EngineConfig, meta_path: Option<PathBuf>) -> Result<Self> {
         let meta_config = MetaStoreConfig {
             rocksdb: RocksDBConfig {
-                path: config.path.join("meta"),
+                path: meta_path.unwrap_or_else(|| config.path.join("meta")),
                 create: config.create,
                 ..Default::default()
             },
