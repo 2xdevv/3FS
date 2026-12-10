@@ -3,9 +3,13 @@
 #include <fmt/format.h>
 #include <folly/logging/xlog.h>
 #include <folly/ScopeGuard.h>
+#include <folly/String.h>
 #include <iostream>
+#include <mutex>
 #include <numa.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unordered_set>
 
 #include "common/logging/LogInit.h"
 #include "common/utils/Duration.h"
@@ -32,14 +36,52 @@ struct Hf3fsLibAliveness {
 static Hf3fsLibAliveness alive;
 
 bool hf3fs_is_hf3fs(int fd) {
-  uint32_t magic = 0;
-
-  auto res = ioctl(fd, hf3fs::lib::fuse::HF3FS_IOC_GET_MAGIC_NUM, &magic);
-  if (res) {
+  struct stat st;
+  if (fstat(fd, &st) != 0) {
     return false;
   }
 
-  return magic == HF3FS_SUPER_MAGIC;
+  // Check the fd's filesystem locally: /proc/self/mountinfo lists every fuse.hf3fs
+  // mount together with its device id (major:minor), which is the st_dev of every
+  // file on that mount. Comparing st_dev costs no round trip to the fuse daemon,
+  // unlike the HF3FS_IOC_GET_MAGIC_NUM ioctl. A mount that appeared after the last
+  // scan triggers one rescan.
+  static std::mutex mtx;
+  static std::unordered_set<dev_t> devs;
+  static bool scanned = false;
+
+  auto load = [&] {
+    devs.clear();
+    auto fp = fopen("/proc/self/mountinfo", "r");
+    if (!fp) {
+      return;
+    }
+    SCOPE_EXIT { fclose(fp); };
+    char line[4096];
+    std::vector<std::string> parts;
+    while (fgets(line, sizeof(line), fp)) {
+      parts.clear();
+      folly::split(' ', line, parts, true);
+      if (parts.size() < 10 || parts[parts.size() - 3] != "fuse.hf3fs") {
+        continue;
+      }
+      unsigned int maj = 0, min = 0;
+      if (sscanf(parts[2].c_str(), "%u:%u", &maj, &min) == 2) {
+        devs.insert(makedev(maj, min));
+      }
+    }
+    scanned = true;
+  };
+
+  std::lock_guard<std::mutex> lk(mtx);
+  if (!scanned) {
+    load();
+  }
+  if (devs.count(st.st_dev)) {
+    return true;
+  }
+  load();  // a mount may have appeared since the last scan
+  return devs.count(st.st_dev) > 0;
 }
 
 int hf3fs_extract_mount_point(char *hf3fs_mount_point, int size, const char *path) {
