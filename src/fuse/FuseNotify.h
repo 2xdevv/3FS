@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "common/utils/Coroutine.h"
 #include "fbs/meta/Common.h"
 
 // libfuse requires the API version to be picked before its headers are read;
@@ -20,4 +21,8 @@ fuse_ino_t linux_ino(meta::InodeId ino);
 // handlers and the virtual nodes (the one fuse-adjacent thing a node may do)
 void notify_inval_inode(meta::InodeId inodeId);
 void notify_inval_entry(meta::InodeId parent, std::string name);
+
+// for a change of an inode's attributes the kernel does not know of: stop answering
+// GETATTR from the attributes cached here, then drop those the kernel cached
+CoTask<void> notify_attrs_changed(meta::InodeId inodeId);
 }  // namespace hf3fs::fuse

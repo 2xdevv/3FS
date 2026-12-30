@@ -1601,6 +1601,19 @@ CoTask<void> AsyncFuse::handleGetattr(fuse_req_t req,
     co_return;
   }
 
+  // Setattr passes a timeout and needs the current attributes.
+  if (auto maxAge = std::min(d.config->dir_attr_cache_timeout(), d.userConfig.getConfig(userInfo).attr_timeout());
+      maxAge > 0 && !attrTimeout) {
+    if (auto pi = co_await inodeOf(ino)) {
+      auto snapshot = pi->inode.load();
+      if (auto timeout = pi->cachedDirAttrTimeout(*snapshot, maxAge, SteadyClock::now())) {
+        fillLinuxStat(buf, snapshot->inode);
+        observedReplyAttr(req, &buf, *timeout, observation);
+        co_return;
+      }
+    }
+  }
+
   // in merge mode the write buffer is still flushed (gated by flush_on_stat inside flushAndSync),
   // but the meta sync is skipped: local dirty attributes are merged into the stat result below
   auto mergeOnStat = d.userConfig.getConfig(userInfo).merge_on_stat();
@@ -1740,6 +1753,7 @@ CoTask<void> AsyncFuse::handleSetattr(fuse_req_t req,
     auto issuedAt = SteadyClock::now();
     res =
         co_await withRequestInfo(req, d.metaClient->setPermission(userInfo, ino, std::nullopt, false, uid, gid, perm));
+    pi->attrsChanged();
     if (res->hasError()) {
       handle_error(req, res.value());
       co_return;
@@ -1796,6 +1810,7 @@ CoTask<void> AsyncFuse::handleSetattr(fuse_req_t req,
     auto issuedAt = SteadyClock::now();
     res = co_await withRequestInfo(req,
                                    d.metaClient->utimes(userInfo, ino, std::nullopt, false, atime, mtime, clientTime));
+    pi->attrsChanged();
     if (res->hasError()) {
       handle_error(req, res.value());
       co_return;
@@ -2230,6 +2245,13 @@ CoTask<void> AsyncFuse::handleRename(fuse_req_t req,
     if (res->isFile() && d.config->sessionless_write().enable()) {
       if (auto renamed = co_await inodeOf(res->id)) {
         renamed->sessionlessName.store(isSessionlessName(newname), std::memory_order_relaxed);
+      }
+    }
+    // A new parent changes the directory's ctime. The other directory of a RENAME_EXCHANGE is not known here: its
+    // cached ctime expires by age.
+    if (res->isDirectory()) {
+      if (auto renamed = co_await inodeOf(res->id)) {
+        renamed->attrsChanged();
       }
     }
     fuse_reply_err(req, 0);
@@ -3347,7 +3369,7 @@ CoTask<void> AsyncFuse::handleIoctl(fuse_req_t req,
         co_return;
       }
       for (auto target : result->invalidatedInodes) {
-        if (!target.isVirt()) notify_inval_inode(target);
+        if (!target.isVirt()) co_await notify_attrs_changed(target);
       }
       auto output = MetaJsonIoctl::response(result->payload, capacity);
       if (output.hasError()) {
@@ -3377,16 +3399,16 @@ CoTask<void> AsyncFuse::handleIoctl(fuse_req_t req,
                                  d.metaClient->jsonRequest(user, std::move(*payload), readonly, capacity - 1, ino));
     if (result.hasError()) {
       // An operation such as chown may have changed the bound inode before the reply failed.
-      notify_inval_inode(ino);
+      co_await notify_attrs_changed(ino);
       handle_error(req, result);
       co_return;
     }
     if (result->invalidatedInodes.empty()) {
       // Old Meta servers do not populate invalidatedInodes: fall back to invalidating the bound inode.
-      notify_inval_inode(ino);
+      co_await notify_attrs_changed(ino);
     } else {
       for (auto target : result->invalidatedInodes) {
-        if (!target.isVirt()) notify_inval_inode(target);
+        if (!target.isVirt()) co_await notify_attrs_changed(target);
       }
     }
     auto output = MetaJsonIoctl::response(result->payload, capacity);
@@ -3578,6 +3600,9 @@ CoTask<void> AsyncFuse::handleIoctl(fuse_req_t req,
       } else {
         int iflags = *(int *)in_buf;
         auto res = co_await withRequestInfo(req, d.metaClient->setIFlags(userInfo, ino, meta::IFlags(iflags)));
+        if (auto pi = co_await inodeOf(ino)) {
+          pi->attrsChanged();  // ctime
+        }
         if (res.hasError()) {
           handle_error(req, res);
         } else {

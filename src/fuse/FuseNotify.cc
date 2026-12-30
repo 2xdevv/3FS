@@ -74,4 +74,14 @@ void notify_inval_entry(meta::InodeId parent, std::string name) {
   }
 }
 
+CoTask<void> notify_attrs_changed(meta::InodeId inodeId) {
+  {
+    auto lock = co_await d.inodesMutex.co_scoped_lock_shared();
+    if (auto it = d.inodes.find(inodeId); it != d.inodes.end()) {
+      it->second->attrsChanged();
+    }
+  }
+  notify_inval_inode(inodeId);
+}
+
 }  // namespace hf3fs::fuse

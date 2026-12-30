@@ -260,6 +260,7 @@ if (($# < 2)); then
     echo "  progressive_layout progressive stripe and forced legacy layouts"
     echo "  lazy_eof          dual-mount Lazy EOF on the Blob storage backend"
     echo "  cross_mount       cross-mount rw / lock / physical size / atime"
+    echo "  dir_attr_cache    freshness of cached directory attributes, on two mounts"
     echo "  iovshare          usrbio buffer shared across two mounts"
     echo "  usrbio_fd_reg     usrbio registration by file descriptor, and its fallback"
     echo "  usrbio_access     usrbio IOs limited to the files their user holds open"
@@ -296,7 +297,7 @@ if [ -z "${FUSE_TEST_SECTIONS}" ] && [ "$#" -ge 4 ]; then
     FUSE_TEST_SECTIONS="${4}"
 fi
 SECTIONS_SELECTED="${FUSE_TEST_SECTIONS//,/ }"
-KNOWN_SECTIONS="meta chown_transfer runtime_readonly fuse_ci renameat2 special_files read_after_write random_overwrite random_rw read_before_close fuse_io usrbio_rs high_level_io fio thread_cpu_bench pjdfstest iflags incr_readdir blob_dir meta_bench progressive_layout lazy_eof cross_mount iovshare usrbio_fd_reg usrbio_access timestamps read_hole_zerofill meta_cache"
+KNOWN_SECTIONS="meta chown_transfer runtime_readonly fuse_ci renameat2 special_files read_after_write random_overwrite random_rw read_before_close fuse_io usrbio_rs high_level_io fio thread_cpu_bench pjdfstest iflags incr_readdir blob_dir meta_bench progressive_layout lazy_eof cross_mount dir_attr_cache iovshare usrbio_fd_reg usrbio_access timestamps read_hole_zerofill meta_cache"
 
 section_enabled() {
     [ -z "${SECTIONS_SELECTED// /}" ] && return 0
@@ -1251,6 +1252,13 @@ if section_enabled cross_mount; then
     # ${ADMIN_CLI} upload-chain-table 1 ${CONFIG}/chain-table-2.csv --desc replica-1-version-2
     # ${ADMIN_CLI} list-chain-tables
 fi  # cross_mount
+
+
+if section_enabled dir_attr_cache; then
+    date && echo "### test directory attribute cache"
+    mkdir -p "${MOUNT1}/test/dir_attr_cache"
+    python3 "${SCRIPT_DIR}/test_dir_attr_cache.py" "${MOUNT1}/test/dir_attr_cache" "${MOUNT2}/test/dir_attr_cache"
+fi  # dir_attr_cache
 
 
 if section_enabled iovshare; then

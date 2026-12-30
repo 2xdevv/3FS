@@ -326,6 +326,8 @@ struct RcInode {
   // The name last seen for this inode matches `sessionless_write.suffixes`.
   std::atomic<bool> sessionlessName{false};
   folly::atomic_shared_ptr<InodeWithTime> inode;
+  // When this mount last changed the attributes, see attrsChanged().
+  std::atomic<SteadyTime> attrsChangedAt{SteadyTime::min()};
   // Lookup references. Incremented under the shared inodes lock; decremented and tested for
   // removal only under the exclusive one.
   std::atomic<int> refcount;
@@ -395,6 +397,26 @@ struct RcInode {
         return;
       }
     }
+  }
+
+  // Call after an operation of this mount that may have changed the attributes, even if it failed, and before the
+  // kernel learns of it: a snapshot requested earlier may predate the change and no longer answers GETATTR.
+  void attrsChanged(SteadyTime now = SteadyClock::now()) {
+    auto cur = attrsChangedAt.load();
+    while (cur < now && !attrsChangedAt.compare_exchange_weak(cur, now)) {
+    }
+  }
+
+  // Seconds the kernel may keep the attributes in `snapshot` if they can answer a GETATTR without asking meta: only
+  // for a plain directory, for maxAge seconds from the request to meta. Blob dirs rely on their stats as liveness
+  // proofs.
+  std::optional<double> cachedDirAttrTimeout(const InodeWithTime &snapshot, double maxAge, SteadyTime now) const {
+    if (!snapshot.inode.isDirectory() || snapshot.inode.isBlobDir() ||
+        snapshot.inodeUpdateTime <= attrsChangedAt.load()) {
+      return std::nullopt;
+    }
+    auto left = maxAge - std::chrono::duration<double>(now - snapshot.inodeUpdateTime).count();
+    return left > 0 ? std::optional(left) : std::nullopt;
   }
 
   // The file length this client can locally prove to exist: cached and confirmed metadata lengths

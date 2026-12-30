@@ -77,7 +77,7 @@ VirtTree &virtTree() {
                                                                  meta::JsonReq::kMaxResponseSize);
           CO_RETURN_ON_ERROR(result);
           for (auto target : result->invalidatedInodes) {
-            if (!target.isVirt()) notify_inval_inode(target);
+            if (!target.isVirt()) co_await notify_attrs_changed(target);
           }
           co_return std::move(result->payload);
         }));

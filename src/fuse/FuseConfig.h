@@ -41,6 +41,11 @@ struct FuseConfig : public ConfigBase<FuseConfig> {
   // Check whether the kernel interrupted a request when polling for cancellation.
   CONFIG_HOT_UPDATED_ITEM(enable_interrupt, false);
   CONFIG_HOT_UPDATED_ITEM(attr_timeout, (double)30);
+  // Answer GETATTR of a directory from attributes meta returned at most this many seconds ago (or attr_timeout, if
+  // shorter). Linux before 7.2 drops a directory's mode and owner after every create, unlink and rename in it, so the
+  // next path walk asks again. 0 disables; use 0 if meta's dir_time_granularity is set and local readers need exact
+  // directory times.
+  CONFIG_HOT_UPDATED_ITEM(dir_attr_cache_timeout, (double)5);
   CONFIG_HOT_UPDATED_ITEM(entry_timeout, (double)30);
   CONFIG_HOT_UPDATED_ITEM(negative_timeout, (double)5);
   CONFIG_HOT_UPDATED_ITEM(symlink_timeout, (double)5);

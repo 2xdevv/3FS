@@ -7,6 +7,7 @@ bdi_min_dirty_bytes = '16MB'
 check_rmrf = true
 chunk_size_limit = '0'
 clone_fd = true
+dir_attr_cache_timeout = 5.0
 dryrun_bench_mode = false
 enable_fuse_poll = false
 enable_incremental_listdir = true
